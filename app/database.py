@@ -1,127 +1,204 @@
-import os
+"""SQLite database connection and schema management."""
+
+from __future__ import annotations
+
+import contextlib
 import sqlite3
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any, Literal
 
-BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-DB_DIR = os.path.join(BASE_DIR, "data")
-DB_PATH = os.environ.get("TIMEFLOW_DB_PATH", os.path.join(DB_DIR, "timeflow.db"))
+from app.config import CONFIG
 
-RUNTIME_ERROR = "Database is not connected"
+
+class DatabaseError(RuntimeError):
+    """Database operation error."""
+
+    pass
 
 
 class Database:
-    def __init__(self, db_path: str | None = None) -> None:
-        self.db_path = db_path or DB_PATH
-        self.conn: sqlite3.Connection | None = None
-        self.cursor: sqlite3.Cursor | None = None
+    """SQLite database connection wrapper with context management."""
+
+    def __init__(self, db_path: str | Path | None = None) -> None:
+        self._db_path_str = (
+            str(db_path) if db_path is not None else str(CONFIG.database.path)
+        )
+        self._conn: sqlite3.Connection | None = None
+        self._cursor: sqlite3.Cursor | None = None
+
+    @property
+    def path(self) -> Path:
+        return Path(self._db_path_str)
+
+    @property
+    def connection(self) -> sqlite3.Connection:
+        if self._conn is None:
+            raise DatabaseError("Database is not connected. Call connect() first.")
+        return self._conn
+
+    @property
+    def cursor(self) -> sqlite3.Cursor:
+        if self._cursor is None:
+            raise DatabaseError("Database is not connected. Call connect() first.")
+        return self._cursor
 
     def connect(self) -> None:
-        if self.conn is not None:
+        """Establish database connection."""
+        if self._conn is not None:
             return
 
-        os.makedirs(os.path.dirname(os.path.abspath(self.db_path)), exist_ok=True)
+        if self._db_path_str != ":memory:":
+            Path(self._db_path_str).parent.mkdir(parents=True, exist_ok=True)
 
-        self.conn = sqlite3.connect(self.db_path)
-        self.conn.row_factory = sqlite3.Row
+        self._conn = sqlite3.connect(
+            self._db_path_str,
+            timeout=CONFIG.database.busy_timeout_ms / 1000.0,
+        )
+        self._conn.row_factory = sqlite3.Row
 
-        self.conn.execute("PRAGMA foreign_keys = ON")
-        self.conn.execute("PRAGMA journal_mode = WAL")
+        if CONFIG.database.enable_foreign_keys:
+            self._conn.execute("PRAGMA foreign_keys = ON")
+        if CONFIG.database.enable_wal:
+            self._conn.execute("PRAGMA journal_mode = WAL")
+        self._conn.execute("PRAGMA synchronous = NORMAL")
+        self._conn.execute("PRAGMA cache_size = -32768")
 
-        self.cursor = self.conn.cursor()
+        self._cursor = self._conn.cursor()
 
     def disconnect(self) -> None:
-        if self.cursor is not None:
-            self.cursor.close()
-            self.cursor = None
+        """Close database connection."""
+        if self._cursor is not None:
+            self._cursor.close()
+            self._cursor = None
 
-        if self.conn is not None:
-            self.conn.close()
-            self.conn = None
+        if self._conn is not None:
+            self._conn.close()
+            self._conn = None
 
     def initialize_database(self) -> None:
-        self.execute("""CREATE TABLE IF NOT EXISTS categories (
-            id          INTEGER      PRIMARY KEY AUTOINCREMENT,
-            name        VARCHAR(100) NOT NULL    COLLATE NOCASE UNIQUE,
-            color       VARCHAR(7)   NOT NULL    DEFAULT '#8b5cf6',
-            icon        VARCHAR(50),
-            created_at  DATETIME     NOT NULL    DEFAULT CURRENT_TIMESTAMP,
-            is_archived BOOLEAN      NOT NULL    DEFAULT 0,
+        """Create tables, indexes, and triggers if they don't exist."""
+        self._create_schema()
+        self._create_indexes()
+        self._create_triggers()
+        self.commit()
 
-            CHECK(length(color) = 7 AND substr(color, 1, 1) = '#')
-        )""")
+    def _create_schema(self) -> None:
+        self.execute("""
+            CREATE TABLE IF NOT EXISTS categories (
+                id          INTEGER      PRIMARY KEY AUTOINCREMENT,
+                name        VARCHAR(100) NOT NULL    COLLATE NOCASE UNIQUE,
+                color       VARCHAR(7)   NOT NULL    DEFAULT '#8caaee',
+                created_at  DATETIME     NOT NULL    DEFAULT CURRENT_TIMESTAMP,
+                is_archived BOOLEAN      NOT NULL    DEFAULT 0,
 
-        self.execute("""CREATE TABLE IF NOT EXISTS time_entries (
-            id          INTEGER      PRIMARY KEY AUTOINCREMENT,
-            category_id INTEGER      NOT NULL,
-            title       VARCHAR(100) NOT NULL,
-            description VARCHAR(255),
-            started_at  TEXT         NOT NULL,
-            ended_at    TEXT                     DEFAULT NULL,
-            source      TEXT         NOT NULL    DEFAULT 'timer',
-            created_at  DATETIME     NOT NULL    DEFAULT CURRENT_TIMESTAMP,
-            updated_at  DATETIME     NOT NULL    DEFAULT CURRENT_TIMESTAMP,
+                CHECK(length(color) = 7 AND substr(color, 1, 1) = '#')
+            )
+        """)
 
-            FOREIGN KEY (category_id) REFERENCES categories(id) ON DELETE RESTRICT,
+        self.execute("""
+            CREATE TABLE IF NOT EXISTS time_entries (
+                id          INTEGER      PRIMARY KEY AUTOINCREMENT,
+                category_id INTEGER      NOT NULL,
+                title       VARCHAR(100) NOT NULL,
+                description VARCHAR(255),
+                started_at  TEXT         NOT NULL,
+                ended_at    TEXT                     DEFAULT NULL,
+                source      TEXT         NOT NULL    DEFAULT 'timer',
+                created_at  DATETIME     NOT NULL    DEFAULT CURRENT_TIMESTAMP,
+                updated_at  DATETIME     NOT NULL    DEFAULT CURRENT_TIMESTAMP,
 
-            CHECK(source IN ('timer', 'manual')),
+                FOREIGN KEY (category_id) REFERENCES categories(id) ON DELETE RESTRICT,
 
-            CHECK(ended_at IS NULL OR ended_at >= started_at)
-        )""")
+                CHECK(source IN ('timer', 'manual')),
+                CHECK(ended_at IS NULL OR ended_at >= started_at)
+            )
+        """)
 
-        self.execute(
-            "CREATE TABLE IF NOT EXISTS settings (key VARCHAR(100) PRIMARY KEY, value TEXT)"
-        )
+        self.execute("""
+            CREATE TABLE IF NOT EXISTS settings (
+                key   VARCHAR(100) PRIMARY KEY,
+                value TEXT
+            )
+        """)
 
+    def _create_indexes(self) -> None:
         self.execute(
             "CREATE INDEX IF NOT EXISTS idx_time_entries_category ON time_entries(category_id)"
         )
-
         self.execute(
             "CREATE INDEX IF NOT EXISTS idx_time_entries_started_at ON time_entries(started_at)"
         )
-
         self.execute(
             "CREATE INDEX IF NOT EXISTS idx_time_entries_ended_at ON time_entries(ended_at)"
         )
+        self.execute("""
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_time_entries_active
+            ON time_entries(ended_at) WHERE ended_at IS NULL
+        """)
 
-        self.execute(
-            "CREATE UNIQUE INDEX IF NOT EXISTS idx_time_entries_active ON time_entries(ended_at) WHERE ended_at IS NULL"
-        )
-
-        self.execute(
-            """CREATE TRIGGER IF NOT EXISTS trg_time_entries_updated_at
+    def _create_triggers(self) -> None:
+        self.execute("""
+            CREATE TRIGGER IF NOT EXISTS trg_time_entries_updated_at
             AFTER UPDATE ON time_entries FOR EACH ROW
             WHEN NEW.updated_at = OLD.updated_at
-            BEGIN UPDATE time_entries SET updated_at=CURRENT_TIMESTAMP WHERE id = NEW.id; END"""
-        )
+            BEGIN
+                UPDATE time_entries SET updated_at = CURRENT_TIMESTAMP WHERE id = NEW.id;
+            END
+        """)
 
-        self.commit()
+    def execute(self, query: str, params: tuple[Any, ...] = ()) -> sqlite3.Cursor:
+        """Execute a query and return cursor."""
+        if self._conn is None:
+            raise DatabaseError("Database is not connected. Call connect() first.")
+        return self._conn.execute(query, params)
 
-    def execute(self, query: str, params: tuple = ()) -> sqlite3.Cursor:
-        if self.conn is None:
-            raise RuntimeError(RUNTIME_ERROR)
-        return self.conn.execute(query, params)
+    def fetch_one(self, query: str, params: tuple[Any, ...] = ()) -> sqlite3.Row | None:
+        """Execute query and fetch one row."""
+        cursor = self.execute(query, params)
+        result: sqlite3.Row | None = cursor.fetchone()
+        return result
 
-    def fetch_one(self, query: str, params: tuple = ()):
-        return self.execute(query, params).fetchone()
-
-    def fetch_all(self, query: str, params: tuple = ()):
+    def fetch_all(self, query: str, params: tuple[Any, ...] = ()) -> list[sqlite3.Row]:
+        """Execute query and fetch all rows."""
         return self.execute(query, params).fetchall()
 
     def commit(self) -> None:
-        if self.conn is None:
-            raise RuntimeError(RUNTIME_ERROR)
-        self.conn.commit()
+        """Commit current transaction."""
+        if self._conn is None:
+            raise DatabaseError("Database is not connected.")
+        self._conn.commit()
 
     def rollback(self) -> None:
-        if self.conn is not None:
-            self.conn.rollback()
+        """Rollback current transaction."""
+        if self._conn is not None:
+            self._conn.rollback()
 
-    def __enter__(self):
+    def __enter__(self) -> Database:
         self.connect()
         return self
 
-    def __exit__(self, exc_type, exc_value, traceback):
-        self.rollback() if exc_type else self.commit()
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc_value: BaseException | None,
+        traceback: Any,
+    ) -> Literal[False]:
+        if exc_type:
+            self.rollback()
+        else:
+            self.commit()
         self.disconnect()
-
         return False
+
+    @contextlib.contextmanager
+    def transaction(self) -> Iterator[sqlite3.Cursor]:
+        """Context manager for explicit transactions."""
+        if self._conn is None:
+            raise DatabaseError("Database is not connected.")
+        try:
+            yield self._conn.cursor()
+            self._conn.commit()
+        except Exception:
+            self._conn.rollback()
+            raise
