@@ -91,13 +91,12 @@ time-flow/
 │   └── timer_service.py
 │
 ├── ui/                   # PySide6 graphical interface
-│   ├── dialogs/           # Activity and category dialogs
+│   ├── dialogs/           # Activity and category dialogs (shared FormDialog base)
 │   ├── widgets/           # Reusable UI components (TimelineWidget, CategoryRowWidget)
 │   └── windows/           # Main application window
 │
 ├── resources/styles/     # app.qss — the application stylesheet
-├── utils/                # Utility functions (color helpers)
-├── tests/                # Unit tests for models, repositories, services
+├── utils/                # Utility functions (colors, date/time helpers)
 ├── data/                 # SQLite database (created at runtime)
 │
 ├── main.py               # Application entry point
@@ -110,7 +109,7 @@ time-flow/
 - **Models** — define application entities using frozen Python dataclasses with slots for memory efficiency.
 - **Repositories** — handle database queries and persistence with type-safe methods.
 - **Services** — implement activity management, time tracking, and analytics with validation.
-- **UI** — handles user interaction; styled by `resources/styles/app.qss`; only dynamic colors (category colors) are set from code.
+- **UI** — handles user interaction; loads each day's entries once for both the timeline and analytics, and polls only while a timer is running; styled by `resources/styles/app.qss`; only dynamic colors (category colors) are set from code.
 - **App** — initializes the application, database, and stylesheet with dependency injection.
 - **Utils** — provides reusable helper functions.
 
@@ -125,36 +124,3 @@ TimeFlow uses SQLite for local data storage with the following optimizations:
 - Unique partial index to enforce single active timer
 
 The database is automatically initialized when the application starts.
-
-## Testing
-
-Run the test suite:
-
-```bash
-python -m pytest tests/ -v
-```
-
-Tests cover:
-
-- Domain models (Activity, Category, Analytics)
-- Repositories (CategoryRepository, TimeEntryRepository)
-- Services (CategoryService, ActivityService, TimerService, AnalyticsService)
-
-## Development
-
-### Code Style
-
-The project uses:
-
-- Type hints throughout (mypy compatible)
-- Frozen dataclasses with `__slots__` for models
-- Comprehensive docstrings
-- Single responsibility principle for modules
-
-### Adding Features
-
-1. Define models in `models/`
-2. Add repository methods in `repositories/`
-3. Implement business logic in `services/`
-4. Create UI components in `ui/`
-5. Add tests in `tests/`

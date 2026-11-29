@@ -14,22 +14,17 @@ from app.config import CONFIG
 class DatabaseError(RuntimeError):
     """Database operation error."""
 
-    pass
-
 
 class Database:
     """SQLite database connection wrapper with context management."""
 
     def __init__(self, db_path: str | Path | None = None) -> None:
-        self._db_path_str = (
-            str(db_path) if db_path is not None else str(CONFIG.database.path)
-        )
+        self._db_path = str(db_path) if db_path is not None else str(CONFIG.database.path)
         self._conn: sqlite3.Connection | None = None
-        self._cursor: sqlite3.Cursor | None = None
 
     @property
     def path(self) -> Path:
-        return Path(self._db_path_str)
+        return Path(self._db_path)
 
     @property
     def connection(self) -> sqlite3.Connection:
@@ -37,22 +32,16 @@ class Database:
             raise DatabaseError("Database is not connected. Call connect() first.")
         return self._conn
 
-    @property
-    def cursor(self) -> sqlite3.Cursor:
-        if self._cursor is None:
-            raise DatabaseError("Database is not connected. Call connect() first.")
-        return self._cursor
-
     def connect(self) -> None:
         """Establish database connection."""
         if self._conn is not None:
             return
 
-        if self._db_path_str != ":memory:":
-            Path(self._db_path_str).parent.mkdir(parents=True, exist_ok=True)
+        if self._db_path != ":memory:":
+            Path(self._db_path).parent.mkdir(parents=True, exist_ok=True)
 
         self._conn = sqlite3.connect(
-            self._db_path_str,
+            self._db_path,
             timeout=CONFIG.database.busy_timeout_ms / 1000.0,
         )
         self._conn.row_factory = sqlite3.Row
@@ -64,14 +53,8 @@ class Database:
         self._conn.execute("PRAGMA synchronous = NORMAL")
         self._conn.execute("PRAGMA cache_size = -32768")
 
-        self._cursor = self._conn.cursor()
-
     def disconnect(self) -> None:
         """Close database connection."""
-        if self._cursor is not None:
-            self._cursor.close()
-            self._cursor = None
-
         if self._conn is not None:
             self._conn.close()
             self._conn = None
@@ -149,9 +132,7 @@ class Database:
 
     def execute(self, query: str, params: tuple[Any, ...] = ()) -> sqlite3.Cursor:
         """Execute a query and return cursor."""
-        if self._conn is None:
-            raise DatabaseError("Database is not connected. Call connect() first.")
-        return self._conn.execute(query, params)
+        return self.connection.execute(query, params)
 
     def fetch_one(self, query: str, params: tuple[Any, ...] = ()) -> sqlite3.Row | None:
         """Execute query and fetch one row."""
@@ -165,9 +146,7 @@ class Database:
 
     def commit(self) -> None:
         """Commit current transaction."""
-        if self._conn is None:
-            raise DatabaseError("Database is not connected.")
-        self._conn.commit()
+        self.connection.commit()
 
     def rollback(self) -> None:
         """Rollback current transaction."""
@@ -194,11 +173,10 @@ class Database:
     @contextlib.contextmanager
     def transaction(self) -> Iterator[sqlite3.Cursor]:
         """Context manager for explicit transactions."""
-        if self._conn is None:
-            raise DatabaseError("Database is not connected.")
+        conn = self.connection
         try:
-            yield self._conn.cursor()
-            self._conn.commit()
+            yield conn.cursor()
+            conn.commit()
         except Exception:
-            self._conn.rollback()
+            conn.rollback()
             raise

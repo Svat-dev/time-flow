@@ -2,14 +2,13 @@
 
 from __future__ import annotations
 
+from collections import defaultdict
+from collections.abc import Iterable
 from datetime import date, datetime, time, timedelta
-from typing import TYPE_CHECKING, Any
 
+from models.activity import Activity
 from models.analytics import CategoryAnalytics, DayAnalytics
 from repositories.time_entry_repository import TimeEntryRepository
-
-if TYPE_CHECKING:
-    pass
 
 
 class AnalyticsService:
@@ -21,85 +20,39 @@ class AnalyticsService:
     def for_day(self, day: date | str) -> DayAnalytics:
         """Get analytics for a specific day."""
         target = date.fromisoformat(day) if isinstance(day, str) else day
+        return self.summarize_day(self._repository.get_for_day(target), target)
 
-        start = datetime.combine(target, time.min)
-        end = start + timedelta(days=1)
-
-        entries = self._repository.get_all_between(start, end)
-
-        totals: dict[int, dict[str, Any]] = {}
-        total_seconds = 0
-        activity_count = 0
-
-        for entry in entries:
-            seconds = entry.duration_seconds_until(end)
-            if not seconds:
-                continue
-
-            category_id = entry.category_id
-
-            if category_id not in totals:
-                totals[category_id] = {
-                    "category_id": category_id,
-                    "name": entry.category_name,
-                    "color": entry.category_color,
-                    "seconds": 0,
-                }
-
-            totals[category_id]["seconds"] += seconds
-            total_seconds += seconds
-            activity_count += 1
-
-        categories = tuple(
-            sorted(
-                (
-                    CategoryAnalytics(
-                        category_id=v["category_id"],
-                        name=v["name"],
-                        color=v["color"],
-                        seconds=v["seconds"],
-                    )
-                    for v in totals.values()
-                ),
-                key=lambda c: c.seconds,
-                reverse=True,
-            )
-        )
-
-        return DayAnalytics(
-            total_seconds=total_seconds,
-            activity_count=activity_count,
-            categories=categories,
-            top_category=categories[0] if categories else None,
-        )
+    def summarize_day(self, entries: Iterable[Activity], day: date) -> DayAnalytics:
+        """Aggregate already loaded entries for a day (no extra DB query)."""
+        return self._summarize(entries, day, day)
 
     def for_date_range(self, start_date: date, end_date: date) -> DayAnalytics:
         """Get aggregated analytics for a date range."""
-        start = datetime.combine(start_date, time.min)
-        end = datetime.combine(end_date, time.max)
+        entries = self._repository.get_for_range(start_date, end_date)
+        return self._summarize(entries, start_date, end_date)
 
-        entries = self._repository.get_all_between(start, end)
+    def for_category_in_range(self, category_id: int, start_date: date, end_date: date) -> int:
+        """Get total seconds for a category in a date range."""
+        entries = self._repository.get_for_category_in_range(category_id, start_date, end_date)
+        start, end, now = _range_bounds(start_date, end_date)
+        return sum(_seconds_within(entry, start, end, now) for entry in entries)
 
-        totals: dict[int, dict[str, Any]] = {}
+    @staticmethod
+    def _summarize(entries: Iterable[Activity], start_date: date, end_date: date) -> DayAnalytics:
+        start, end, now = _range_bounds(start_date, end_date)
+
+        seconds_by_category: dict[int, int] = defaultdict(int)
+        first_entry: dict[int, Activity] = {}
         total_seconds = 0
         activity_count = 0
 
         for entry in entries:
-            seconds = entry.duration_seconds_until(end)
-            if not seconds:
+            seconds = _seconds_within(entry, start, end, now)
+            if seconds <= 0:
                 continue
 
-            category_id = entry.category_id
-
-            if category_id not in totals:
-                totals[category_id] = {
-                    "category_id": category_id,
-                    "name": entry.category_name,
-                    "color": entry.category_color,
-                    "seconds": 0,
-                }
-
-            totals[category_id]["seconds"] += seconds
+            first_entry.setdefault(entry.category_id, entry)
+            seconds_by_category[entry.category_id] += seconds
             total_seconds += seconds
             activity_count += 1
 
@@ -107,14 +60,14 @@ class AnalyticsService:
             sorted(
                 (
                     CategoryAnalytics(
-                        category_id=v["category_id"],
-                        name=v["name"],
-                        color=v["color"],
-                        seconds=v["seconds"],
+                        category_id=category_id,
+                        name=entry.category_name,
+                        color=entry.category_color,
+                        seconds=seconds_by_category[category_id],
                     )
-                    for v in totals.values()
+                    for category_id, entry in first_entry.items()
                 ),
-                key=lambda c: c.seconds,
+                key=lambda category: category.seconds,
                 reverse=True,
             )
         )
@@ -126,19 +79,16 @@ class AnalyticsService:
             top_category=categories[0] if categories else None,
         )
 
-    def for_category_in_range(
-        self, category_id: int, start_date: date, end_date: date
-    ) -> int:
-        """Get total seconds for a category in a date range."""
-        entries = self._repository.get_for_category_in_range(
-            category_id, start_date, end_date
-        )
 
-        total = 0
-        end = datetime.combine(end_date, time.max)
+def _range_bounds(start_date: date, end_date: date) -> tuple[datetime, datetime, datetime]:
+    """Return (range start, range end exclusive, now)."""
+    start = datetime.combine(start_date, time.min)
+    end = datetime.combine(end_date + timedelta(days=1), time.min)
+    return start, end, datetime.now()
 
-        for entry in entries:
-            seconds = entry.duration_seconds_until(end)
-            total += seconds
 
-        return total
+def _seconds_within(entry: Activity, start: datetime, end: datetime, now: datetime) -> int:
+    """Seconds of an entry that fall inside [start, end); active entries run until now."""
+    entry_end = min(entry.ended_at or now, end)
+    entry_start = max(entry.started_at, start)
+    return max(0, int((entry_end - entry_start).total_seconds()))

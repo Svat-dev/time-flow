@@ -3,19 +3,13 @@
 from __future__ import annotations
 
 from datetime import date, datetime
-from typing import TYPE_CHECKING
 
 from models.activity import Activity
 from repositories.time_entry_repository import TimeEntryRepository
 
-if TYPE_CHECKING:
-    pass
-
 
 class ActivityValidationError(ValueError):
     """Activity validation error."""
-
-    pass
 
 
 class ActivityService:
@@ -25,16 +19,14 @@ class ActivityService:
         self._repository = repository
 
     @staticmethod
-    def validate(title: str, started_at: datetime, ended_at: datetime) -> None:
+    def _validate(title: str, started_at: datetime, ended_at: datetime) -> None:
         """Validate activity data. Raises ActivityValidationError on failure."""
         if not title or not title.strip():
             raise ActivityValidationError("Название активности не может быть пустым")
         if len(title.strip()) > 100:
             raise ActivityValidationError("Название не должно превышать 100 символов")
         if ended_at <= started_at:
-            raise ActivityValidationError(
-                "Время окончания должно быть позже времени начала"
-            )
+            raise ActivityValidationError("Время окончания должно быть позже времени начала")
 
     def list_for_day(self, day: date) -> list[Activity]:
         """Get all activities for a specific day."""
@@ -53,7 +45,7 @@ class ActivityService:
         ended_at: datetime,
     ) -> int:
         """Create a manual time entry and return its ID."""
-        self.validate(title, started_at, ended_at)
+        self._validate(title, started_at, ended_at)
         return self._repository.create(
             category_id,
             title.strip(),
@@ -73,7 +65,7 @@ class ActivityService:
         ended_at: datetime,
     ) -> bool:
         """Update a time entry. Returns True if updated."""
-        self.validate(title, started_at, ended_at)
+        self._validate(title, started_at, ended_at)
         return self._repository.update(
             entry_id, category_id, title.strip(), description, started_at, ended_at
         )

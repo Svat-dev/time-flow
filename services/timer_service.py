@@ -3,19 +3,13 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta
-from typing import TYPE_CHECKING
 
 from models.activity import Activity
 from repositories.time_entry_repository import TimeEntryRepository
 
-if TYPE_CHECKING:
-    pass
-
 
 class TimerError(RuntimeError):
     """Timer operation error."""
-
-    pass
 
 
 class TimerService:
@@ -28,9 +22,7 @@ class TimerService:
         """Get the currently active timer entry."""
         return self._repository.get_active()
 
-    def start(
-        self, category_id: int, title: str, description: str | None = None
-    ) -> int:
+    def start(self, category_id: int, title: str, description: str | None = None) -> int:
         """Start a new timer. Returns the new entry ID."""
         if self.current() is not None:
             raise TimerError("Сначала завершите текущую активность")
@@ -58,9 +50,7 @@ class TimerService:
 
         return self._repository.finish(active.id, now)
 
-    def switch(
-        self, category_id: int, title: str, description: str | None = None
-    ) -> int:
+    def switch(self, category_id: int, title: str, description: str | None = None) -> int:
         """Stop current timer and start a new one. Returns new entry ID."""
         self.stop()
         return self.start(category_id, title, description)
@@ -73,12 +63,3 @@ class TimerService:
 
         total_seconds = (datetime.now() - active.started_at).total_seconds()
         return max(0, int(total_seconds))
-
-    def elapsed_seconds_until(self, until: datetime) -> int:
-        """Get elapsed seconds for the active timer up to a specific time."""
-        active = self.current()
-        if active is None:
-            return 0
-
-        end = min(until, active.ended_at or until)
-        return max(0, int((end - active.started_at).total_seconds()))
