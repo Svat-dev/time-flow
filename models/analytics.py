@@ -35,11 +35,14 @@ class DayAnalytics:
 
 def format_duration(seconds: int) -> str:
     """Format seconds as human-readable duration."""
-    hours, remainder = divmod(max(0, seconds), 3600)
+    seconds = max(0, seconds)
+    hours, remainder = divmod(seconds, 3600)
     minutes = remainder // 60
 
     if hours:
         return f"{hours} ч {minutes} мин"
+    if seconds and not minutes:
+        return "< 1 мин"
     return f"{minutes} мин"
 
 

@@ -32,9 +32,3 @@ class Activity:
         """Calculate duration in seconds (up to now if active)."""
         end = self.ended_at or datetime.now()
         return max(0, int((end - self.started_at).total_seconds()))
-
-    def duration_seconds_until(self, until: datetime) -> int:
-        """Calculate duration up to a specific datetime."""
-        end = self.ended_at or until
-        end = min(end, until)
-        return max(0, int((end - self.started_at).total_seconds()))

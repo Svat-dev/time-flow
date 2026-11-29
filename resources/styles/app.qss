@@ -302,6 +302,43 @@ QPushButton[secondary="true"]:disabled {
     border-color: #414559;
 }
 
+/* Опасное действие в диалоге (удаление) */
+QPushButton[danger="true"] {
+    background-color: rgba(231, 130, 132, 38);
+    color: #ea999c;
+    border-color: transparent;
+}
+
+QPushButton[danger="true"]:hover {
+    color: #e78284;
+    border-color: #e78284;
+}
+
+QPushButton[danger="true"]:pressed {
+    background-color: rgba(231, 130, 132, 70);
+}
+
+/* Переключатель дней в шапке */
+QPushButton#prevDayButton,
+QPushButton#nextDayButton {
+    border-color: #51576d;
+    padding: 6px 12px;
+    font-size: 16px;
+    min-width: 16px;
+    text-align: center;
+}
+
+QDateEdit#dateEdit {
+    min-width: 96px;
+    padding: 6px 10px;
+}
+
+/* Сообщение об ошибке в диалоге */
+QLabel#formError {
+    color: #e78284;
+    font-size: 12px;
+}
+
 /* Кнопка выбора цвета (фон задаётся из кода) */
 QPushButton[colorButton="true"] {
     border: none;

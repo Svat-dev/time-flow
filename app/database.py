@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import sqlite3
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any, Literal
 
@@ -14,22 +14,17 @@ from app.config import CONFIG
 class DatabaseError(RuntimeError):
     """Database operation error."""
 
-    pass
-
 
 class Database:
     """SQLite database connection wrapper with context management."""
 
     def __init__(self, db_path: str | Path | None = None) -> None:
-        self._db_path_str = (
-            str(db_path) if db_path is not None else str(CONFIG.database.path)
-        )
+        self._db_path = str(db_path) if db_path is not None else str(CONFIG.database.path)
         self._conn: sqlite3.Connection | None = None
-        self._cursor: sqlite3.Cursor | None = None
 
     @property
     def path(self) -> Path:
-        return Path(self._db_path_str)
+        return Path(self._db_path)
 
     @property
     def connection(self) -> sqlite3.Connection:
@@ -37,22 +32,16 @@ class Database:
             raise DatabaseError("Database is not connected. Call connect() first.")
         return self._conn
 
-    @property
-    def cursor(self) -> sqlite3.Cursor:
-        if self._cursor is None:
-            raise DatabaseError("Database is not connected. Call connect() first.")
-        return self._cursor
-
     def connect(self) -> None:
         """Establish database connection."""
         if self._conn is not None:
             return
 
-        if self._db_path_str != ":memory:":
-            Path(self._db_path_str).parent.mkdir(parents=True, exist_ok=True)
+        if self._db_path != ":memory:":
+            Path(self._db_path).parent.mkdir(parents=True, exist_ok=True)
 
         self._conn = sqlite3.connect(
-            self._db_path_str,
+            self._db_path,
             timeout=CONFIG.database.busy_timeout_ms / 1000.0,
         )
         self._conn.row_factory = sqlite3.Row
@@ -64,26 +53,33 @@ class Database:
         self._conn.execute("PRAGMA synchronous = NORMAL")
         self._conn.execute("PRAGMA cache_size = -32768")
 
-        self._cursor = self._conn.cursor()
-
     def disconnect(self) -> None:
         """Close database connection."""
-        if self._cursor is not None:
-            self._cursor.close()
-            self._cursor = None
-
         if self._conn is not None:
             self._conn.close()
             self._conn = None
 
     def initialize_database(self) -> None:
-        """Create tables, indexes, and triggers if they don't exist."""
-        self._create_schema()
-        self._create_indexes()
-        self._create_triggers()
-        self.commit()
+        """Bring the schema up to date (see ``_MIGRATIONS``).
 
-    def _create_schema(self) -> None:
+        The schema version is stored in ``PRAGMA user_version``; each migration
+        runs once, so future changes to the tables do not need a manual reset.
+        """
+        row = self.fetch_one("PRAGMA user_version")
+        version = row[0] if row else 0
+        if version > len(_MIGRATIONS):
+            raise DatabaseError(
+                "База данных создана более новой версией приложения. Обновите TimeFlow."
+            )
+
+        for target, migrate in enumerate(_MIGRATIONS, start=1):
+            if version < target:
+                migrate(self)
+                self.execute(f"PRAGMA user_version = {target}")
+                self.commit()
+
+    def _create_base_schema(self) -> None:
+        """Migration 1: tables, indexes and the updated_at trigger."""
         self.execute("""
             CREATE TABLE IF NOT EXISTS categories (
                 id          INTEGER      PRIMARY KEY AUTOINCREMENT,
@@ -115,29 +111,12 @@ class Database:
             )
         """)
 
-        self.execute("""
-            CREATE TABLE IF NOT EXISTS settings (
-                key   VARCHAR(100) PRIMARY KEY,
-                value TEXT
+        for column in ("category_id", "started_at", "ended_at"):
+            self.execute(
+                f"CREATE INDEX IF NOT EXISTS idx_time_entries_{column} "
+                f"ON time_entries({column})"
             )
-        """)
 
-    def _create_indexes(self) -> None:
-        self.execute(
-            "CREATE INDEX IF NOT EXISTS idx_time_entries_category ON time_entries(category_id)"
-        )
-        self.execute(
-            "CREATE INDEX IF NOT EXISTS idx_time_entries_started_at ON time_entries(started_at)"
-        )
-        self.execute(
-            "CREATE INDEX IF NOT EXISTS idx_time_entries_ended_at ON time_entries(ended_at)"
-        )
-        self.execute("""
-            CREATE UNIQUE INDEX IF NOT EXISTS idx_time_entries_active
-            ON time_entries(ended_at) WHERE ended_at IS NULL
-        """)
-
-    def _create_triggers(self) -> None:
         self.execute("""
             CREATE TRIGGER IF NOT EXISTS trg_time_entries_updated_at
             AFTER UPDATE ON time_entries FOR EACH ROW
@@ -147,11 +126,32 @@ class Database:
             END
         """)
 
+    def _enforce_single_active_entry(self) -> None:
+        """Migration 2: the database itself allows only one running entry.
+
+        The old index ``UNIQUE(ended_at) WHERE ended_at IS NULL`` never worked,
+        because SQLite treats every NULL as different. A unique index on a
+        constant expression does. Databases that already contain several running
+        entries are repaired first: each older one is closed when the next began.
+        """
+        rows = self.fetch_all(
+            "SELECT id, started_at FROM time_entries WHERE ended_at IS NULL ORDER BY started_at, id"
+        )
+        for current, following in zip(rows, rows[1:], strict=False):
+            self.execute(
+                "UPDATE time_entries SET ended_at = ? WHERE id = ?",
+                (following["started_at"], current["id"]),
+            )
+
+        self.execute("DROP INDEX IF EXISTS idx_time_entries_active")
+        self.execute("""
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_time_entries_single_active
+            ON time_entries((1)) WHERE ended_at IS NULL
+        """)
+
     def execute(self, query: str, params: tuple[Any, ...] = ()) -> sqlite3.Cursor:
         """Execute a query and return cursor."""
-        if self._conn is None:
-            raise DatabaseError("Database is not connected. Call connect() first.")
-        return self._conn.execute(query, params)
+        return self.connection.execute(query, params)
 
     def fetch_one(self, query: str, params: tuple[Any, ...] = ()) -> sqlite3.Row | None:
         """Execute query and fetch one row."""
@@ -165,9 +165,7 @@ class Database:
 
     def commit(self) -> None:
         """Commit current transaction."""
-        if self._conn is None:
-            raise DatabaseError("Database is not connected.")
-        self._conn.commit()
+        self.connection.commit()
 
     def rollback(self) -> None:
         """Rollback current transaction."""
@@ -194,11 +192,16 @@ class Database:
     @contextlib.contextmanager
     def transaction(self) -> Iterator[sqlite3.Cursor]:
         """Context manager for explicit transactions."""
-        if self._conn is None:
-            raise DatabaseError("Database is not connected.")
+        conn = self.connection
         try:
-            yield self._conn.cursor()
-            self._conn.commit()
+            yield conn.cursor()
+            conn.commit()
         except Exception:
-            self._conn.rollback()
+            conn.rollback()
             raise
+
+
+_MIGRATIONS: tuple[Callable[[Database], None], ...] = (
+    Database._create_base_schema,
+    Database._enforce_single_active_entry,
+)

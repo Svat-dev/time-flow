@@ -2,305 +2,280 @@
 
 from __future__ import annotations
 
-from datetime import date
-from typing import TYPE_CHECKING, TypeVar
+import sqlite3
+from collections.abc import Iterator
+from contextlib import contextmanager
+from datetime import date, timedelta
 
-from PySide6.QtCore import QPropertyAnimation, Qt, QTimer
+from PySide6.QtCore import QDate, Qt, QTimer
 from PySide6.QtGui import QCloseEvent
 from PySide6.QtWidgets import (
-    QBoxLayout,
-    QComboBox,
-    QFrame,
+    QDateEdit,
+    QHBoxLayout,
     QInputDialog,
     QLabel,
     QMainWindow,
     QMenu,
     QMessageBox,
     QPushButton,
-    QWidget,
 )
 
 from app.config import CONFIG
-from app.database import Database
-from models.analytics import DayAnalytics
-from services.activity_service import ActivityService, ActivityValidationError
+from app.logging_setup import logger
+from models.activity import Activity
+from models.analytics import DayAnalytics, compute_category_percentage
+from services.activity_service import ActivityService
 from services.analytics_service import AnalyticsService
-from services.category_service import CategoryService, CategoryValidationError
-from services.timer_service import TimerError, TimerService
-from ui.dialogs.activity_dialog import ActivityDialog
+from services.category_service import CategoryService
+from services.timer_service import TimerService
+from ui.dialogs.activity_dialog import DELETE_RESULT, ActivityDialog
 from ui.dialogs.category_dialog import CategoryDialog
+from ui.dialogs.date_dialog import DateDialog
 from ui.widgets.category_row_widget import CategoryRowWidget
 from ui.widgets.timeline_widget import TimelineWidget
 from ui.windows.ui_main_window import Ui_MainWindow
+from utils.dates import format_clock, format_long_date
 
-if TYPE_CHECKING:
-    pass
+# Ошибки сервисов (ValueError/RuntimeError) показываем пользователю как есть.
+_SERVICE_ERRORS = (ValueError, RuntimeError)
 
-WidgetType = TypeVar("WidgetType", bound=QWidget)
+# Периоды для окна «Аналитика»: название -> число дней, оканчивающихся выбранным днём.
+_ANALYTICS_PERIODS = {"День": 1, "Неделя (7 дней)": 7, "Месяц (30 дней)": 30}
 
 
 class MainWindow(QMainWindow):
-    """Main application window."""
+    """Main application window.
+
+    Данные дня загружаются одним запросом и используются и таймлайном, и
+    аналитикой. Таймеры (тик секундомера и фоновое обновление) работают только
+    пока идёт запись; в простое приложение ничего не опрашивает.
+    """
 
     def __init__(
         self,
-        db: Database,
-        category_service: CategoryService,
-        activity_service: ActivityService,
-        timer_service: TimerService,
-        analytics_service: AnalyticsService,
+        categories: CategoryService,
+        activities: ActivityService,
+        timer: TimerService,
+        analytics: AnalyticsService,
     ) -> None:
         super().__init__()
 
         self.ui = Ui_MainWindow()
         self.ui.setupUi(self)  # type: ignore[no-untyped-call]
 
-        self._db = db
-        self._categories = category_service
-        self._activities = activity_service
-        self._timer = timer_service
-        self._analytics = analytics_service
+        self._categories = categories
+        self._activities = activities
+        self._timer = timer
+        self._analytics = analytics
 
         self._current_day: date = date.today()
-        self._is_refreshing: bool = False
-        self._timeline: TimelineWidget | None = None
-        self._start_button: QPushButton | None = None
-        self._card_animations: list[QPropertyAnimation] = []
+        self._active: Activity | None = None
+        self._breakdown_key: tuple[object, ...] | None = None
 
-        self._setup_ui_enhancements()
-        self._install_timeline()
+        self._nav_buttons = (
+            self.ui.todayButton,
+            self.ui.analyticsButton,
+            self.ui.historyButton,
+            self.ui.settingsButton,
+        )
+        for button in self._nav_buttons:
+            button.setCheckable(True)
+
+        self._timeline = TimelineWidget(self.ui.timelineCard)
+        self._start_button = QPushButton("Запустить")
+        self._prev_day_button = QPushButton("‹")
+        self._next_day_button = QPushButton("›")
+        self._date_edit = QDateEdit()
+        self._install_widgets()
         self._connect_signals()
 
-        self._clock_timer = QTimer(self)
-        self._clock_timer.timeout.connect(self._update_live_timer)
-        self._clock_timer.start(CONFIG.ui.clock_tick_interval_ms)
+        self._tick_timer = QTimer(self)
+        self._tick_timer.setInterval(CONFIG.ui.clock_tick_interval_ms)
+        self._tick_timer.timeout.connect(self._update_stopwatch)
 
-        self._periodic_timer = QTimer(self)
-        self._periodic_timer.timeout.connect(self._periodic_refresh)
-        self._periodic_timer.start(CONFIG.ui.refresh_interval_ms)
+        self._sync_timer = QTimer(self)
+        self._sync_timer.setInterval(CONFIG.ui.refresh_interval_ms)
+        self._sync_timer.timeout.connect(self._refresh_day_view)
 
-        self.refresh_all()
+        self._reload_categories()
+        self._sync_day_controls()
+        self._refresh_all()
 
-    def _setup_ui_enhancements(self) -> None:
-        """Apply runtime UI tweaks."""
-        self._style_sidebar_buttons()
-        self.ui.timelinePlaceholder.hide()
+    # ---------------------------------------------------------------- setup
 
-    def _style_sidebar_buttons(self) -> None:
-        """Apply checkable behavior to sidebar buttons."""
-        for btn_name in (
-            "todayButton",
-            "analyticsButton",
-            "historyButton",
-            "settingsButton",
-        ):
-            btn = getattr(self.ui, btn_name, None)
-            if btn:
-                btn.setCheckable(True)
-
-    def _get_widget(
-        self,
-        name: str,
-        expected_type: type[WidgetType],
-    ) -> WidgetType:
-        """Get a widget from the UI by name with type checking."""
-        widget = getattr(self.ui, name, None)
-
-        if widget is None:
-            raise RuntimeError(f"Required widget '{name}' not found in main_window.ui")
-
-        if not isinstance(widget, expected_type):
-            raise TypeError(
-                f"Widget '{name}' must be {expected_type.__name__}, "
-                f"got {type(widget).__name__}"
-            )
-
-        return widget
-
-    def _get_layout(self, widget: QWidget, name: str) -> QBoxLayout:
-        """Get the layout of a widget with type checking."""
-        layout = widget.layout()
-
-        if layout is None:
-            raise RuntimeError(f"Widget '{name}' has no layout. Check main_window.ui.")
-
-        if not isinstance(layout, QBoxLayout):
-            raise TypeError(
-                f"Layout of '{name}' must be QBoxLayout, "
-                f"got {type(layout).__name__}"
-            )
-
-        return layout
-
-    def _get_ui_layout(self, name: str) -> QBoxLayout:
-        """Get a layout directly from the UI object."""
-        layout = getattr(self.ui, name, None)
-
-        if layout is None:
-            raise RuntimeError(f"Required layout '{name}' not found in main_window.ui")
-
-        if not isinstance(layout, QBoxLayout):
-            raise TypeError(
-                f"Object '{name}' must be QBoxLayout, " f"got {type(layout).__name__}"
-            )
-
-        return layout
-
-    def _install_timeline(self) -> None:
-        """Replace placeholder with actual timeline widget."""
-        placeholder = self._get_widget("timelinePlaceholder", QFrame)
-        timeline_card = self._get_widget("timelineCard", QFrame)
-
-        parent = placeholder.parentWidget()
-        if parent is None:
-            raise RuntimeError("timelinePlaceholder has no parent widget")
-
-        parent_layout = self._get_layout(parent, "timelineCard parent")
-        placeholder_index = parent_layout.indexOf(placeholder)
-
-        if placeholder_index < 0:
-            raise RuntimeError("timelinePlaceholder not found in parent layout")
-
-        parent_layout.removeWidget(placeholder)
-        placeholder.deleteLater()
-
-        self._timeline = TimelineWidget(timeline_card)
+    def _install_widgets(self) -> None:
+        """Replace the timeline placeholder; add the start button and day navigation."""
         self._timeline.setObjectName("timelineWidget")
-        parent_layout.insertWidget(placeholder_index, self._timeline)
+        self.ui.timelineCardLayout.replaceWidget(self.ui.timelinePlaceholder, self._timeline)
+        self.ui.timelinePlaceholder.deleteLater()
 
-        self._start_button = QPushButton("Запустить")
         self._start_button.setObjectName("startTimerButton")
         self._start_button.setProperty("primary", True)
         self._start_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._start_button.clicked.connect(lambda: self._start_prompt(switch=False))
+        self.ui.timerButtonsLayout.insertWidget(0, self._start_button)
 
-        timer_buttons_layout = self._get_ui_layout("timerButtonsLayout")
-        timer_buttons_layout.insertWidget(0, self._start_button)
+        self._prev_day_button.setObjectName("prevDayButton")
+        self._prev_day_button.setToolTip("Предыдущий день")
+        self._next_day_button.setObjectName("nextDayButton")
+        self._next_day_button.setToolTip("Следующий день")
+        for button in (self._prev_day_button, self._next_day_button):
+            button.setCursor(Qt.CursorShape.PointingHandCursor)
 
-        self._timeline.entry_selected.connect(self.edit_activity)
+        self._date_edit.setObjectName("dateEdit")
+        self._date_edit.setCalendarPopup(True)
+        self._date_edit.setDisplayFormat("dd.MM.yyyy")
+
+        day_navigation = QHBoxLayout()
+        day_navigation.setSpacing(4)
+        day_navigation.addWidget(self._prev_day_button)
+        day_navigation.addWidget(self._date_edit)
+        day_navigation.addWidget(self._next_day_button)
+        index = self.ui.headerLayout.indexOf(self.ui.addEntryButton)
+        self.ui.headerLayout.insertLayout(index, day_navigation)
 
     def _connect_signals(self) -> None:
-        """Connect UI signals to handlers."""
-        self._get_widget("addEntryButton", QPushButton).clicked.connect(
-            self.add_activity
-        )
+        self.ui.addEntryButton.clicked.connect(self._add_activity)
+        self.ui.todayButton.clicked.connect(self._go_today)
+        self.ui.analyticsButton.clicked.connect(self._show_analytics)
+        self.ui.historyButton.clicked.connect(self._show_history)
+        self.ui.settingsButton.clicked.connect(self._manage_categories)
+        self.ui.categoryFilter.currentIndexChanged.connect(self._on_filter_changed)
+        self.ui.stopTimerButton.clicked.connect(self._stop_timer)
+        self.ui.switchTimerButton.clicked.connect(self._switch_timer)
+        self._start_button.clicked.connect(self._start_timer)
+        self._prev_day_button.clicked.connect(lambda: self._shift_day(-1))
+        self._next_day_button.clicked.connect(lambda: self._shift_day(1))
+        self._date_edit.dateChanged.connect(self._on_date_picked)
+        self._timeline.entry_selected.connect(self._edit_activity)
 
-        self._get_widget("todayButton", QPushButton).clicked.connect(
-            lambda: self._navigate_to("today")
-        )
-        self._get_widget("analyticsButton", QPushButton).clicked.connect(
-            self.show_analytics
-        )
-        self._get_widget("historyButton", QPushButton).clicked.connect(
-            self.show_history
-        )
-        self._get_widget("settingsButton", QPushButton).clicked.connect(
-            self.manage_categories
-        )
+    @contextmanager
+    def _reporting_errors(self) -> Iterator[None]:
+        """Show expected errors in a message box instead of crashing.
 
-        self._get_widget("categoryFilter", QComboBox).currentIndexChanged.connect(
-            self._on_category_filter_changed
-        )
-
-        self._get_widget("stopTimerButton", QPushButton).clicked.connect(
-            self.stop_timer
-        )
-        self._get_widget("switchTimerButton", QPushButton).clicked.connect(
-            self.switch_timer
-        )
-
-    def refresh_all(self) -> None:
-        """Refresh all UI components."""
-        if self._is_refreshing:
-            return
-
-        self._is_refreshing = True
+        Service errors carry a ready message. Database errors are logged and shown
+        in general words, so raw SQLite text never reaches the user.
+        """
         try:
-            self._update_date_label()
-            self.refresh_filter()
-            self._refresh_timeline()
-            self._refresh_analytics()
-            self._refresh_timer()
+            yield
+        except _SERVICE_ERRORS as error:
+            QMessageBox.warning(self, "Ошибка", str(error))
+        except sqlite3.Error:
+            logger.exception("Database error")
+            QMessageBox.warning(
+                self, "Ошибка базы данных", "Не удалось выполнить операцию. Подробности в журнале."
+            )
+
+    # ---------------------------------------------------------------- days
+
+    def _set_day(self, day: date) -> None:
+        """Show another day."""
+        self._current_day = day
+        self._sync_day_controls()
+        self._refresh_all()
+
+    def _sync_day_controls(self) -> None:
+        """Reflect the current day in the date edit and the navigation buttons."""
+        today = date.today()
+        self._date_edit.blockSignals(True)
+        try:
+            self._date_edit.setMaximumDate(QDate(today.year, today.month, today.day))
+            self._date_edit.setDate(
+                QDate(self._current_day.year, self._current_day.month, self._current_day.day)
+            )
         finally:
-            self._is_refreshing = False
+            self._date_edit.blockSignals(False)
+        self._next_day_button.setEnabled(self._current_day < today)
 
-    def _update_date_label(self) -> None:
-        """Update the date label in the header."""
-        today = self._current_day
-        if today == date.today():
-            label_text = today.strftime("%A, %d %B %Y")
-            self.ui.pageTitle.setText("Сегодня")
-        else:
-            label_text = today.strftime("%A, %d %B %Y")
-            self.ui.pageTitle.setText(today.strftime("%d.%m.%Y"))
-        self.ui.dateLabel.setText(label_text)
+    def _shift_day(self, delta: int) -> None:
+        self._set_day(min(date.today(), self._current_day + timedelta(days=delta)))
 
-    def refresh_filter(self) -> None:
-        """Refresh the category filter combo box."""
-        combo = self._get_widget("categoryFilter", QComboBox)
-        selected_category_id = combo.currentData()
+    def _on_date_picked(self, picked: QDate) -> None:
+        self._set_day(date(picked.year(), picked.month(), picked.day()))
+
+    def _go_today(self) -> None:
+        self._set_day(date.today())
+
+    # -------------------------------------------------------------- refresh
+
+    def _refresh_all(self) -> None:
+        """Reload the active timer and everything shown for the current day."""
+        self._active = self._timer.current()
+        self._update_date_label()
+        self._refresh_day_view()
+        self._refresh_timer_card()
+
+    def _reload_categories(self) -> None:
+        """Rebuild the category filter (only needed when categories change)."""
+        combo = self.ui.categoryFilter
+        selected_id = combo.currentData()
 
         combo.blockSignals(True)
         try:
             combo.clear()
             combo.addItem("Все категории", None)
-
             for category in self._categories.list_categories():
                 combo.addItem(category.name, category.id)
-
-            idx = combo.findData(selected_category_id)
-            combo.setCurrentIndex(max(0, idx))
+            combo.setCurrentIndex(max(0, combo.findData(selected_id)))
         finally:
             combo.blockSignals(False)
 
-    def _refresh_timeline(self) -> None:
-        """Refresh the timeline widget."""
-        if self._timeline is None:
-            return
-
-        category_id = self._get_widget("categoryFilter", QComboBox).currentData()
+    def _refresh_day_view(self) -> None:
+        """Load the day's entries once and update timeline and analytics."""
         entries = self._activities.list_for_day(self._current_day)
+        self._timeline.set_entries(
+            entries, self._current_day, self.ui.categoryFilter.currentData()
+        )
+        self._show_stats(self._analytics.summarize_day(entries, self._current_day))
 
-        self._timeline.set_entries(entries, self._current_day, category_id)
+    def _update_date_label(self) -> None:
+        day = self._current_day
+        is_today = day == date.today()
+        self.ui.pageTitle.setText("Сегодня" if is_today else day.strftime("%d.%m.%Y"))
+        self.ui.dateLabel.setText(format_long_date(day))
 
-    def _refresh_analytics(self) -> None:
-        """Refresh analytics summary cards."""
-        stats = self._analytics.for_day(self._current_day)
+    def _show_stats(self, stats: DayAnalytics) -> None:
+        is_today = self._current_day == date.today()
 
         self.ui.trackedValue.setText(stats.formatted_total)
         self.ui.trackedHint.setText("Учтённое время")
 
         self.ui.activitiesValue.setText(str(stats.activity_count))
         self.ui.activitiesHint.setText(
-            "За текущий день"
-            if self._current_day == date.today()
-            else f"За {self._current_day.strftime('%d.%m.%Y')}"
+            "За текущий день" if is_today else f"За {self._current_day.strftime('%d.%m.%Y')}"
         )
 
-        top_cat = stats.top_category
-        if top_cat:
-            pct = top_cat.seconds * 100 // max(1, stats.total_seconds)
-            self.ui.topCategoryValue.setText(top_cat.name)
-            self.ui.topCategoryHint.setText(f"{top_cat.formatted_duration} · {pct}%")
+        top = stats.top_category
+        if top:
+            percent = compute_category_percentage(top.seconds, stats.total_seconds)
+            self.ui.topCategoryValue.setText(top.name)
+            self.ui.topCategoryHint.setText(f"{top.formatted_duration} · {percent}%")
         else:
             self.ui.topCategoryValue.setText("—")
             self.ui.topCategoryHint.setText("Пока нет данных")
 
-        self._refresh_category_breakdown(stats)
+        self._show_category_breakdown(stats)
 
-    def _refresh_category_breakdown(self, stats: DayAnalytics) -> None:
-        """Refresh the category breakdown list."""
-        content_widget = self._get_widget("categoriesContent", QWidget)
-        layout = self._get_layout(content_widget, "categoriesContent")
+    def _show_category_breakdown(self, stats: DayAnalytics) -> None:
+        """Rebuild the breakdown rows, but only if what they display has changed."""
+        key = tuple(
+            (
+                category.category_id,
+                category.name,
+                category.color,
+                category.formatted_duration,
+                compute_category_percentage(category.seconds, stats.total_seconds),
+            )
+            for category in stats.categories
+        )
+        if key == self._breakdown_key:
+            return
+        self._breakdown_key = key
 
-        while layout.count():
-            item = layout.takeAt(0)
-            if item is not None:
-                widget = item.widget()
-                if widget is not None:
-                    widget.deleteLater()
-
-        total_seconds = max(1, stats.total_seconds)
+        layout = self.ui.categoriesContentLayout
+        while (item := layout.takeAt(0)) is not None:
+            widget = item.widget()
+            if widget is not None:
+                widget.deleteLater()
 
         if not stats.categories:
             empty_label = QLabel("Нет данных за этот день")
@@ -310,131 +285,100 @@ class MainWindow(QMainWindow):
             return
 
         for category in stats.categories:
-            row = CategoryRowWidget(
-                category_name=category.name,
-                category_color=category.color,
-                duration_seconds=category.seconds,
-                total_seconds=total_seconds,
-                parent=content_widget,
+            layout.addWidget(
+                CategoryRowWidget(
+                    category_name=category.name,
+                    category_color=category.color,
+                    duration_seconds=category.seconds,
+                    total_seconds=stats.total_seconds,
+                    parent=self.ui.categoriesContent,
+                )
             )
-            layout.addWidget(row)
 
-    def _refresh_timer(self) -> None:
-        """Refresh the timer card."""
-        active_entry = self._timer.current()
-        is_running = active_entry is not None
+    def _refresh_timer_card(self) -> None:
+        active = self._active
+        is_running = active is not None
 
-        stop_btn = self._get_widget("stopTimerButton", QPushButton)
-        switch_btn = self._get_widget("switchTimerButton", QPushButton)
+        self.ui.stopTimerButton.setEnabled(is_running)
+        self.ui.switchTimerButton.setEnabled(is_running)
+        self._start_button.setVisible(not is_running)
 
-        stop_btn.setEnabled(is_running)
-        switch_btn.setEnabled(is_running)
-
-        if self._start_button:
-            self._start_button.setVisible(not is_running)
-
-        if active_entry is None:
+        if active is None:
+            self._tick_timer.stop()
+            self._sync_timer.stop()
             self.ui.timerActivityName.setText("Нет активной активности")
             self.ui.timerCategory.setText("")
-            self.ui.timerValue.setText("00:00:00")
             self.ui.timerCategory.setStyleSheet("")
+            self.ui.timerValue.setText(format_clock(0))
             return
 
-        self.ui.timerActivityName.setText(active_entry.title)
-        self.ui.timerCategory.setText(f"●  {active_entry.category_name}")
-        self.ui.timerCategory.setStyleSheet(f"color: {active_entry.category_color};")
+        self.ui.timerActivityName.setText(active.title)
+        self.ui.timerCategory.setText(f"●  {active.category_name}")
+        self.ui.timerCategory.setStyleSheet(f"color: {active.category_color};")
+        self._update_stopwatch()
+        self._tick_timer.start()
+        self._sync_timer.start()
 
-        elapsed = self._timer.elapsed_seconds()
-        hours, remainder = divmod(elapsed, 3600)
-        minutes, seconds = divmod(remainder, 60)
-        self.ui.timerValue.setText(f"{hours:02d}:{minutes:02d}:{seconds:02d}")
+    def _update_stopwatch(self) -> None:
+        """Tick the stopwatch from the cached active entry (no DB access)."""
+        if self._active is not None:
+            self.ui.timerValue.setText(format_clock(self._active.duration_seconds))
 
-    def _update_live_timer(self) -> None:
-        """Update live timer display (called every second)."""
-        active_entry = self._timer.current()
-        if active_entry is not None:
-            elapsed = self._timer.elapsed_seconds()
-            hours, remainder = divmod(elapsed, 3600)
-            minutes, seconds = divmod(remainder, 60)
-            self.ui.timerValue.setText(f"{hours:02d}:{minutes:02d}:{seconds:02d}")
+    def _on_filter_changed(self) -> None:
+        self._timeline.set_category_filter(self.ui.categoryFilter.currentData())
 
-    def _periodic_refresh(self) -> None:
-        """Periodic refresh of timeline and analytics (called every 5 seconds)."""
-        if not self._is_refreshing:
-            self._refresh_timeline()
-            self._refresh_analytics()
+    # -------------------------------------------------------------- actions
 
-    def _on_category_filter_changed(self) -> None:
-        """Handle category filter change."""
-        self._refresh_timeline()
+    def _manage_categories(self) -> None:
+        """Show the category management menu."""
+        button = self.ui.settingsButton
+        categories = self._categories.list_categories(include_archived=True)
 
-    def _navigate_to(self, view: str) -> None:
-        """Handle navigation between views."""
-
-        for btn_name in (
-            "todayButton",
-            "analyticsButton",
-            "historyButton",
-            "settingsButton",
-        ):
-            btn = getattr(self.ui, btn_name, None)
-            if btn and btn.isCheckable():
-                target_name = f"{view}Button" if view != "today" else "todayButton"
-                btn.setChecked(btn_name == target_name)
-
-        if view == "today":
-            self._current_day = date.today()
-            self.refresh_all()
-        elif view == "analytics":
-            self.show_analytics()
-        elif view == "history":
-            self.show_history()
-
-    def manage_categories(self) -> None:
-        """Show category management menu."""
-        settings_btn = self._get_widget("settingsButton", QPushButton)
         menu = QMenu(self)
         menu.setObjectName("categoryMenu")
-
         add_action = menu.addAction("Добавить категорию")
         menu.addSeparator()
 
-        edit_actions = {}
-        for category in self._categories.list_categories():
-            action = menu.addAction(f"Изменить: {category.name}")
-            edit_actions[action] = category
-
+        edit_actions = {
+            menu.addAction(f"Изменить: {category.name}"): category
+            for category in categories
+            if category.is_active
+        }
         menu.addSeparator()
 
-        archive_actions = {}
-        active_cats = self._categories.list_categories()
-        all_cats = self._categories.list_categories(include_archived=True)
+        archive_actions = {
+            menu.addAction(f"Архивировать: {category.name}"): category
+            for category in categories
+            if category.is_active
+        }
+        archive_actions.update(
+            {
+                menu.addAction(f"Восстановить: {category.name}"): category
+                for category in categories
+                if category.is_archived
+            }
+        )
 
-        for category in active_cats:
-            action = menu.addAction(f"Архивировать: {category.name}")
-            archive_actions[action] = category
-
-        for category in all_cats:
-            if category.is_archived:
-                action = menu.addAction(f"Восстановить: {category.name}")
-                archive_actions[action] = category
-
-        chosen = menu.exec(settings_btn.mapToGlobal(settings_btn.rect().bottomLeft()))
+        chosen = menu.exec(button.mapToGlobal(button.rect().bottomLeft()))
         if chosen is None:
             return
 
-        try:
+        with self._reporting_errors():
             if chosen == add_action:
-                dialog = CategoryDialog(self)
+                dialog = CategoryDialog(self, validator=self._categories.validate)
                 if dialog.exec():
                     self._categories.create(*dialog.values())
-
             elif chosen in edit_actions:
                 category = edit_actions[chosen]
-                dialog = CategoryDialog(self, category)
+                dialog = CategoryDialog(
+                    self,
+                    category,
+                    validator=lambda name, color: self._categories.validate(
+                        name, color, exclude_id=category.id
+                    ),
+                )
                 if dialog.exec():
                     self._categories.update(category.id, *dialog.values())
-
             elif chosen in archive_actions:
                 category = archive_actions[chosen]
                 if category.is_archived:
@@ -442,144 +386,149 @@ class MainWindow(QMainWindow):
                 else:
                     self._categories.archive(category.id)
 
-        except (CategoryValidationError, Exception) as e:
-            QMessageBox.warning(self, "Ошибка", str(e))
+        self._reload_categories()
+        self._refresh_all()
 
-        self.refresh_all()
+    def _ensure_categories(self) -> bool:
+        """Return True if a category exists; otherwise offer to create one."""
+        if self._categories.list_categories():
+            return True
+        QMessageBox.information(self, "Категории", "Сначала создайте категорию.")
+        self._manage_categories()
+        return False
 
-    def add_activity(self) -> None:
+    def _add_activity(self) -> None:
         """Add a new manual activity."""
-        categories = self._categories.list_categories()
-        if not categories:
-            QMessageBox.information(self, "Категории", "Сначала создайте категорию.")
-            self.manage_categories()
+        if not self._ensure_categories():
             return
 
-        dialog = ActivityDialog(categories, self)
+        dialog = ActivityDialog(
+            self._categories.list_categories(), self, validator=self._activities.validate
+        )
         if not dialog.exec():
             return
 
-        try:
+        with self._reporting_errors():
             self._activities.create_manual(*dialog.values())
-            self.refresh_all()
-        except (ActivityValidationError, Exception) as e:
-            QMessageBox.warning(self, "Ошибка", str(e))
+            self._refresh_all()
 
-    def edit_activity(self, entry_id: int) -> None:
-        """Edit an existing activity."""
+    def _edit_activity(self, entry_id: int) -> None:
+        """Edit or delete an existing activity."""
         entry = self._activities.get_by_id(entry_id)
-
         if entry is None:
             QMessageBox.warning(self, "Ошибка", f"Запись с id={entry_id} не найдена")
             return
-
-        if entry.ended_at is None:
-
+        if entry.is_active:
             return
 
-        dialog = ActivityDialog(self._categories.list_categories(), self, entry)
-        if dialog.exec():
-            try:
+        # Категория записи должна быть в списке, даже если её уже заархивировали.
+        categories = [
+            category
+            for category in self._categories.list_categories(include_archived=True)
+            if category.is_active or category.id == entry.category_id
+        ]
+        dialog = ActivityDialog(
+            categories,
+            self,
+            entry,
+            validator=lambda title, description, start, end: self._activities.validate(
+                title, description, start, end, exclude_id=entry_id
+            ),
+        )
+
+        result = dialog.exec()
+        if result == DELETE_RESULT:
+            self._confirm_delete(entry)
+        elif result:
+            with self._reporting_errors():
                 self._activities.update(entry_id, *dialog.values())
-                self.refresh_all()
-            except (ActivityValidationError, Exception) as e:
-                QMessageBox.warning(self, "Ошибка", str(e))
-            return
+                self._refresh_all()
 
+    def _confirm_delete(self, entry: Activity) -> None:
         answer = QMessageBox.question(
             self,
             "Удалить запись?",
-            "Удалить выбранную активность?",
+            f"Удалить «{entry.title}»? Это действие нельзя отменить.",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
         )
-
         if answer == QMessageBox.StandardButton.Yes:
-            try:
-                self._activities.delete(entry_id)
-                self.refresh_all()
-            except Exception as e:
-                QMessageBox.warning(self, "Ошибка", str(e))
+            with self._reporting_errors():
+                self._activities.delete(entry.id)
+                self._refresh_all()
 
-    def _start_prompt(self, switch: bool = False) -> None:
-        """Prompt for activity details and start timer."""
-        categories = self._categories.list_categories()
-        if not categories:
-            QMessageBox.information(self, "Категории", "Сначала создайте категорию.")
-            self.manage_categories()
+    def _start_timer(self) -> None:
+        self._prompt_and_start(switch=False)
+
+    def _switch_timer(self) -> None:
+        self._prompt_and_start(switch=True)
+
+    def _prompt_and_start(self, *, switch: bool) -> None:
+        """Ask for the activity title and category, then start (or switch) the timer."""
+        if not self._ensure_categories():
             return
 
         title, ok = QInputDialog.getText(self, "Активность", "Название активности:")
         if not ok or not title.strip():
             return
 
-        cat_names = [c.name for c in categories]
-        cat_name, ok = QInputDialog.getItem(
-            self, "Категория", "Выберите категорию:", cat_names, 0, False
+        categories = self._categories.list_categories()
+        names = [category.name for category in categories]
+        name, ok = QInputDialog.getItem(self, "Категория", "Выберите категорию:", names, 0, False)
+        if not ok:
+            return
+
+        category = next((c for c in categories if c.name == name), None)
+        if category is None:
+            QMessageBox.warning(self, "Ошибка", f"Категория '{name}' не найдена")
+            return
+
+        with self._reporting_errors():
+            start = self._timer.switch if switch else self._timer.start
+            start(category.id, title.strip())
+
+        self._refresh_all()
+
+    def _stop_timer(self) -> None:
+        with self._reporting_errors():
+            self._timer.stop()
+            self._refresh_all()
+
+    def _show_analytics(self) -> None:
+        """Show a summary for a chosen period ending at the current day."""
+        label, ok = QInputDialog.getItem(
+            self, "Аналитика", "Период:", list(_ANALYTICS_PERIODS), 0, False
         )
         if not ok:
             return
 
-        selected_cat = next((c for c in categories if c.name == cat_name), None)
-        if selected_cat is None:
-            QMessageBox.warning(self, "Ошибка", f"Категория '{cat_name}' не найдена")
-            return
-
-        try:
-            if switch:
-                self._timer.switch(selected_cat.id, title.strip())
-            else:
-                self._timer.start(selected_cat.id, title.strip())
-        except (TimerError, Exception) as e:
-            QMessageBox.warning(self, "Ошибка", str(e))
-
-        self.refresh_all()
-
-    def stop_timer(self) -> None:
-        """Stop the active timer."""
-        try:
-            self._timer.stop()
-            self.refresh_all()
-        except Exception as e:
-            QMessageBox.warning(self, "Ошибка", str(e))
-
-    def switch_timer(self) -> None:
-        """Switch to a new timer."""
-        self._start_prompt(switch=True)
-
-    def show_analytics(self) -> None:
-        """Show detailed analytics dialog."""
-        stats = self._analytics.for_day(self._current_day)
+        days = _ANALYTICS_PERIODS[label]
+        start = self._current_day - timedelta(days=days - 1)
+        stats = self._analytics.for_date_range(start, self._current_day)
 
         lines = [
             f"Всего: {stats.formatted_total}",
             f"Активностей: {stats.activity_count}",
             "",
         ]
+        for category in stats.categories:
+            percent = compute_category_percentage(category.seconds, stats.total_seconds)
+            lines.append(f"{category.name}: {category.formatted_duration} ({percent}%)")
 
-        for cat in stats.categories:
-            pct = round(cat.seconds * 100 / max(1, stats.total_seconds))
-            lines.append(f"{cat.name}: {cat.formatted_duration} ({pct}%)")
-
-        QMessageBox.information(
-            self,
-            f"Статистика за {self._current_day.strftime('%d.%m.%Y')}",
-            "\n".join(lines),
+        period = (
+            self._current_day.strftime("%d.%m.%Y")
+            if days == 1
+            else f"{start.strftime('%d.%m.%Y')} – {self._current_day.strftime('%d.%m.%Y')}"
         )
+        QMessageBox.information(self, f"Статистика за {period}", "\n".join(lines))
 
-    def show_history(self) -> None:
-        """Show history view (placeholder)."""
-        QMessageBox.information(
-            self,
-            "История",
-            "История по датам будет реализована в следующей версии.",
-        )
+    def _show_history(self) -> None:
+        """Jump to a chosen day."""
+        dialog = DateDialog(self._current_day, self)
+        if dialog.exec():
+            self._set_day(dialog.selected_day())
 
     def closeEvent(self, event: QCloseEvent) -> None:
-        """Handle window close event."""
-        self._clock_timer.stop()
-        self._periodic_timer.stop()
-
-        for anim in self._card_animations:
-            anim.stop()
-
+        self._tick_timer.stop()
+        self._sync_timer.stop()
         super().closeEvent(event)

@@ -4,18 +4,18 @@ TimeFlow is a desktop time-tracking application built with Python and PySide6. I
 
 ## Features
 
-- Create, edit, and archive categories with custom colors and icons.
+- Create, edit, and archive categories with custom colors (names are unique regardless of letter case, including Cyrillic).
 - Track time with an activity timer (start, stop, switch).
-- Manually create, edit, and delete activities.
-- View activities on a daily timeline with category filtering.
-- Analyze daily time usage and category statistics.
+- Manually create, edit, and delete activities; overlapping and future entries are rejected with a clear message.
+- View activities on a daily timeline with category filtering; browse any past day with the ‹ › buttons, the date picker, or the «История» calendar.
+- Analyze time usage and category statistics for a day, a week, or a month.
 - Store data locally using SQLite with WAL mode for performance.
 - Dark theme defined in a single QSS file (`resources/styles/app.qss`).
 
 ## Requirements
 
-- Python 3.10+
-- PySide6
+- Python 3.10+ (CI builds use 3.14)
+- PySide6 (`PySide6_Essentials`)
 - Linux, Windows, or macOS
 
 ## Installation
@@ -64,6 +64,26 @@ Alternatively:
 python main.py
 ```
 
+## Сборка (exe и pkg)
+
+Сборка выполняется на той ОС, для которой нужен результат: PyInstaller не собирает кросс-платформенно.
+
+```bash
+pip install -r requirements-dev.txt
+python packaging/build.py        # или: make build
+```
+
+| ОС      | Результат                                              |
+|---------|--------------------------------------------------------|
+| Windows | `dist/TimeFlow.exe` — один файл, без консоли           |
+| macOS   | `dist/TimeFlow.app` и `dist/TimeFlow-<версия>.pkg`     |
+
+- Версия и идентификатор пакета — в `app/version.py`.
+- Иконки (`resources/icons/app.{png,ico,icns}`) генерируются скриптом `packaging/make_icons.py`; можно заменить своими файлами с теми же именами.
+- Собранное приложение хранит базу в папке пользователя: `%APPDATA%\TimeFlow` на Windows, `~/Library/Application Support/TimeFlow` на macOS. При запуске из исходников база по-прежнему лежит в `data/`. Путь можно задать переменной `TIMEFLOW_DB_PATH`.
+- Подпись на macOS необязательна: задайте `MACOS_CODESIGN_IDENTITY` (для `.app`) и `MACOS_INSTALLER_IDENTITY` (для `.pkg`). Без подписи Windows SmartScreen и macOS Gatekeeper покажут предупреждение при первом запуске.
+- Сборка обоих вариантов без своих машин: workflow `.github/workflows/build.yml` (запуск вручную или по тегу `v*`), готовые файлы появятся в Artifacts.
+
 ## Architecture
 
 The project uses a layered architecture that separates the user interface, business logic, data access, and domain models.
@@ -73,7 +93,10 @@ time-flow/
 ├── app/                  # Application initialization and configuration
 │   ├── application.py
 │   ├── config.py         # Configuration management
-│   └── database.py       # SQLite connection & schema
+│   ├── database.py       # SQLite connection & versioned schema migrations
+│   ├── logging_setup.py  # Log file and global error handler
+│   ├── paths.py          # Resource and data paths (source and packaged app)
+│   └── version.py        # Name, version, bundle id
 │
 ├── models/               # Application data models (dataclasses)
 │   ├── activity.py
@@ -88,17 +111,19 @@ time-flow/
 │   ├── activity_service.py
 │   ├── analytics_service.py
 │   ├── category_service.py
-│   └── timer_service.py
+│   ├── timer_service.py
+│   └── validation.py     # Shared limits and cleaning rules
 │
 ├── ui/                   # PySide6 graphical interface
-│   ├── dialogs/           # Activity and category dialogs
+│   ├── dialogs/           # Activity and category dialogs (shared FormDialog base)
 │   ├── widgets/           # Reusable UI components (TimelineWidget, CategoryRowWidget)
 │   └── windows/           # Main application window
 │
 ├── resources/styles/     # app.qss — the application stylesheet
-├── utils/                # Utility functions (color helpers)
-├── tests/                # Unit tests for models, repositories, services
-├── data/                 # SQLite database (created at runtime)
+├── utils/                # Colors, date/time helpers, Qt-free timeline layout
+├── packaging/            # Build scripts for exe and pkg
+├── tests/                # Tests for models, repositories, services, layout
+├── data/                 # SQLite database and log (created at runtime, source runs only)
 │
 ├── main.py               # Application entry point
 ├── Makefile              # Development commands
@@ -110,7 +135,7 @@ time-flow/
 - **Models** — define application entities using frozen Python dataclasses with slots for memory efficiency.
 - **Repositories** — handle database queries and persistence with type-safe methods.
 - **Services** — implement activity management, time tracking, and analytics with validation.
-- **UI** — handles user interaction; styled by `resources/styles/app.qss`; only dynamic colors (category colors) are set from code.
+- **UI** — handles user interaction; loads each day's entries once for both the timeline and analytics, and polls only while a timer is running; styled by `resources/styles/app.qss`; only dynamic colors (category colors) are set from code.
 - **App** — initializes the application, database, and stylesheet with dependency injection.
 - **Utils** — provides reusable helper functions.
 
@@ -122,39 +147,25 @@ TimeFlow uses SQLite for local data storage with the following optimizations:
 - Foreign key constraints enabled
 - Indexes on frequently queried columns
 - Trigger for automatic `updated_at` timestamp updates
-- Unique partial index to enforce single active timer
-
+- Unique index on a constant expression (`ON time_entries((1)) WHERE ended_at IS NULL`) so the database itself allows only one running entry
+- Schema version in `PRAGMA user_version`; migrations run once at startup (older databases with several running entries are repaired automatically)
 The database is automatically initialized when the application starts.
 
-## Testing
-
-Run the test suite:
+## Tests
 
 ```bash
-python -m pytest tests/ -v
+pip install -r requirements-dev.txt
+python -m pytest
 ```
 
-Tests cover:
+The tests cover models, repositories, services, schema migrations and the timeline layout. They run without Qt. The window itself is checked manually.
 
-- Domain models (Activity, Category, Analytics)
-- Repositories (CategoryRepository, TimeEntryRepository)
-- Services (CategoryService, ActivityService, TimerService, AnalyticsService)
+## Logs and errors
 
-## Development
+Unexpected errors are written to `timeflow.log` next to the database (`data/` when running from source, the user data folder in the packaged app) and shown in a message box, so a windowed build never fails silently.
 
-### Code Style
+## Known limitations
 
-The project uses:
-
-- Type hints throughout (mypy compatible)
-- Frozen dataclasses with `__slots__` for models
-- Comprehensive docstrings
-- Single responsibility principle for modules
-
-### Adding Features
-
-1. Define models in `models/`
-2. Add repository methods in `repositories/`
-3. Implement business logic in `services/`
-4. Create UI components in `ui/`
-5. Add tests in `tests/`
+- Times are stored as local time without a time zone, so on a daylight-saving change a duration can be off by an hour.
+- The «Сегодня» view does not advance by itself at midnight; press the button again.
+- The window layer is not covered by automated tests.

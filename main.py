@@ -9,7 +9,8 @@ from app.application import Application, create_app
 
 def main() -> int:
     app = create_app()
-    Application(app).run()
+    if not Application(app).run():
+        return 1
     return app.exec()
 
 
