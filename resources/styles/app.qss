@@ -1,0 +1,550 @@
+/* TimeFlow — Catppuccin Frappé.
+ *
+ *   crust #232634 · mantle #292c3c · base #303446
+ *   surface0 #414559 · surface1 #51576d · surface2 #626880
+ *   overlay0 #737994 · overlay1 #838ba7 · overlay2 #949cbb
+ *   text #c6d0f5 · subtext0 #a5adce · subtext1 #b5bfe2
+ *   акцент blue #8caaee (lavender #babbf1) · red #e78284
+ *
+ * Роли: окно — base, карточки/сайдбар — mantle, поля и меню — crust.
+ */
+/* ---------- База ---------- */
+
+QWidget {
+    color: #c6d0f5;
+    font-family: "Inter", "Segoe UI", "SF Pro Text", "Helvetica Neue", Arial, sans-serif;
+    font-size: 13px;
+}
+
+QMainWindow,
+QWidget#centralwidget,
+QWidget#mainContent {
+    background-color: #303446;
+}
+
+QWidget#rightColumn,
+QWidget#categoriesContent {
+    background-color: transparent;
+}
+
+QLabel {
+    background-color: transparent;
+}
+
+QDialog,
+QMessageBox,
+QInputDialog,
+QColorDialog {
+    background-color: #303446;
+}
+
+QToolTip {
+    background-color: #232634;
+    color: #c6d0f5;
+    border: 1px solid #51576d;
+    border-radius: 6px;
+    padding: 4px 8px;
+    font-size: 11px;
+}
+
+/* ---------- Сайдбар ---------- */
+
+QFrame#sidebar {
+    background-color: #292c3c;
+    border: none;
+    border-right: 1px solid #414559;
+}
+
+QLabel#brandMark {
+    color: #8caaee;
+    font-size: 24px;
+    font-weight: 600;
+}
+
+QLabel#brandName {
+    font-size: 20px;
+    font-weight: 600;
+}
+
+QLabel#navCaption,
+QLabel#manageCaption {
+    color: #838ba7;
+    font-size: 10px;
+    font-weight: 600;
+    margin: 4px 0;
+}
+
+QFrame#sidebar QPushButton {
+    text-align: left;
+}
+
+QFrame#profileCard {
+    background-color: #292c3c;
+    border: 1px solid #414559;
+    border-radius: 8px;
+}
+
+QLabel#avatarLabel {
+    background-color: #414559;
+    color: #8caaee;
+    border-radius: 18px;
+    font-size: 12px;
+    font-weight: 600;
+}
+
+QLabel#profileName {
+    font-weight: 500;
+}
+
+QLabel#profileSubtitle {
+    color: #838ba7;
+    font-size: 11px;
+}
+
+/* ---------- Заголовок страницы ---------- */
+
+QLabel#pageTitle {
+    font-size: 22px;
+    font-weight: 600;
+}
+
+QLabel#dateLabel {
+    color: #838ba7;
+    margin-top: 2px;
+}
+
+/* ---------- Карточки ---------- */
+
+QFrame#trackedCard,
+QFrame#activitiesCard,
+QFrame#topCategoryCard,
+QFrame#timelineCard,
+QFrame#timerCard,
+QFrame#categoriesCard {
+    background-color: #292c3c;
+    border: 1px solid #414559;
+    border-radius: 8px;
+}
+
+QLabel#trackedCaption,
+QLabel#activitiesCaption,
+QLabel#topCategoryCaption {
+    color: #838ba7;
+    font-size: 10px;
+    font-weight: 600;
+    margin-bottom: 4px;
+}
+
+QLabel#trackedValue,
+QLabel#activitiesValue,
+QLabel#topCategoryValue {
+    font-size: 22px;
+    font-weight: 600;
+    margin: 4px 0;
+}
+
+QLabel#trackedHint,
+QLabel#activitiesHint,
+QLabel#topCategoryHint {
+    color: #838ba7;
+    font-size: 11px;
+}
+
+QLabel#timelineTitle,
+QLabel#timerTitle,
+QLabel#categoriesTitle {
+    font-size: 16px;
+    font-weight: 600;
+    margin-bottom: 4px;
+}
+
+/* ---------- Таймер ---------- */
+
+QLabel#timerActivityName {
+    font-weight: 600;
+    margin-top: 4px;
+}
+
+QLabel#timerCategory {
+    color: #8caaee;
+    font-size: 12px;
+}
+
+QLabel#timerValue {
+    font-family: "JetBrains Mono", "Fira Code", "SF Mono", "Consolas", monospace;
+    font-size: 36px;
+    font-weight: 700;
+    padding: 16px 0;
+}
+
+/* ---------- Разбивка по категориям ---------- */
+
+CategoryRowWidget {
+    background-color: transparent;
+}
+
+QLabel#categoryName {
+    font-size: 13px;
+}
+
+QLabel#categoryDuration {
+    color: #a5adce;
+    font-family: "JetBrains Mono", "Fira Code", "SF Mono", "Consolas", monospace;
+    font-size: 12px;
+    font-weight: 500;
+}
+
+QLabel#emptyLabel {
+    color: #838ba7;
+    padding: 16px 0;
+}
+
+/* ---------- Кнопки ---------- */
+
+QPushButton {
+    background-color: transparent;
+    color: #a5adce;
+    border: 1px solid transparent;
+    border-radius: 6px;
+    padding: 8px 16px;
+    font-size: 12px;
+    font-weight: 500;
+    min-height: 24px;
+}
+
+QPushButton:hover {
+    background-color: #414559;
+    color: #c6d0f5;
+}
+
+QPushButton:pressed {
+    background-color: #51576d;
+}
+
+QPushButton:checked {
+    background-color: #414559;
+    color: #8caaee;
+    font-weight: 600;
+}
+
+QPushButton:focus {
+    border-color: #8caaee;
+}
+
+QPushButton:disabled {
+    background-color: transparent;
+    color: #737994;
+}
+
+/* Основная */
+QPushButton#addEntryButton,
+QPushButton[primary="true"] {
+    background-color: #8caaee;
+    color: #232634;
+    font-weight: 600;
+    text-align: center;
+}
+
+QPushButton#addEntryButton:hover,
+QPushButton[primary="true"]:hover {
+    background-color: #babbf1;
+    color: #232634;
+}
+
+QPushButton#addEntryButton:pressed,
+QPushButton[primary="true"]:pressed {
+    background-color: #7b98dc;
+}
+
+QPushButton#addEntryButton:disabled,
+QPushButton[primary="true"]:disabled {
+    background-color: rgba(140, 170, 238, 80);
+    color: rgba(35, 38, 52, 160);
+}
+
+/* Остановить */
+QPushButton#stopTimerButton {
+    background-color: rgba(231, 130, 132, 38);
+    color: #ea999c;
+    border-color: transparent;
+    text-align: center;
+}
+
+QPushButton#stopTimerButton:hover {
+    color: #e78284;
+    border-color: #e78284;
+}
+
+QPushButton#stopTimerButton:pressed {
+    background-color: rgba(231, 130, 132, 70);
+}
+
+QPushButton#stopTimerButton:disabled {
+    background-color: transparent;
+    color: #737994;
+    border-color: #414559;
+}
+
+/* Вторичная */
+QPushButton#switchTimerButton,
+QPushButton[secondary="true"] {
+    border-color: #51576d;
+    text-align: center;
+}
+
+QPushButton#switchTimerButton:hover,
+QPushButton[secondary="true"]:hover {
+    border-color: #626880;
+}
+
+QPushButton#switchTimerButton:disabled,
+QPushButton[secondary="true"]:disabled {
+    border-color: #414559;
+}
+
+/* Кнопка выбора цвета (фон задаётся из кода) */
+QPushButton[colorButton="true"] {
+    border: none;
+    border-radius: 6px;
+    padding: 8px 16px;
+    min-width: 100px;
+    font-family: "JetBrains Mono", "Fira Code", "SF Mono", "Consolas", monospace;
+    text-align: center;
+}
+
+QPushButton[colorButton="true"]:hover {
+    border: 2px solid #c6d0f5;
+}
+
+QDialogButtonBox QPushButton,
+QMessageBox QPushButton,
+QInputDialog QPushButton {
+    min-width: 88px;
+}
+
+/* ---------- Поля ввода ---------- */
+
+QLineEdit,
+QTextEdit,
+QPlainTextEdit,
+QDateTimeEdit,
+QDateEdit,
+QTimeEdit,
+QComboBox {
+    background-color: #232634;
+    color: #c6d0f5;
+    border: 1px solid #51576d;
+    border-radius: 6px;
+    padding: 8px 12px;
+    selection-background-color: #8caaee;
+    selection-color: #232634;
+}
+
+QLineEdit:hover,
+QTextEdit:hover,
+QPlainTextEdit:hover,
+QDateTimeEdit:hover,
+QDateEdit:hover,
+QTimeEdit:hover,
+QComboBox:hover {
+    border-color: #626880;
+}
+
+QLineEdit:focus,
+QTextEdit:focus,
+QPlainTextEdit:focus,
+QDateTimeEdit:focus,
+QDateEdit:focus,
+QTimeEdit:focus,
+QComboBox:focus {
+    border-color: #8caaee;
+}
+
+QLineEdit:disabled,
+QTextEdit:disabled,
+QPlainTextEdit:disabled,
+QDateTimeEdit:disabled,
+QDateEdit:disabled,
+QTimeEdit:disabled,
+QComboBox:disabled {
+    background-color: #292c3c;
+    color: #737994;
+    border-color: #414559;
+}
+
+QComboBox#categoryFilter {
+    min-width: 160px;
+    max-width: 220px;
+    padding: 6px 10px;
+    font-size: 12px;
+}
+
+QComboBox::drop-down,
+QDateTimeEdit::drop-down,
+QDateEdit::drop-down {
+    background-color: transparent;
+    border: none;
+    width: 28px;
+    subcontrol-origin: padding;
+    subcontrol-position: top right;
+}
+
+QComboBox::down-arrow,
+QDateTimeEdit::down-arrow,
+QDateEdit::down-arrow {
+    image: none;
+    border-left: 5px solid transparent;
+    border-right: 5px solid transparent;
+    border-top: 6px solid #a5adce;
+    margin-right: 10px;
+}
+
+QComboBox QAbstractItemView {
+    background-color: #232634;
+    color: #c6d0f5;
+    border: 1px solid #51576d;
+    border-radius: 6px;
+    padding: 4px;
+    outline: none;
+    selection-background-color: #414559;
+    selection-color: #8caaee;
+}
+
+QComboBox QAbstractItemView::item {
+    padding: 4px 8px;
+    border-radius: 4px;
+    margin: 2px 4px;
+}
+
+QComboBox QAbstractItemView::item:hover {
+    background-color: #414559;
+}
+
+QComboBox QAbstractItemView::item:selected {
+    background-color: #414559;
+    color: #8caaee;
+}
+
+QCalendarWidget {
+    background-color: #232634;
+}
+
+QCalendarWidget QAbstractItemView:enabled {
+    color: #c6d0f5;
+    selection-background-color: #414559;
+    selection-color: #8caaee;
+}
+
+QCalendarWidget QToolButton {
+    color: #c6d0f5;
+    background-color: transparent;
+    border-radius: 4px;
+    padding: 4px;
+}
+
+QCalendarWidget QToolButton:hover {
+    background-color: #414559;
+}
+
+/* ---------- Меню ---------- */
+
+QMenu {
+    background-color: #232634;
+    color: #c6d0f5;
+    border: 1px solid #51576d;
+    border-radius: 8px;
+    padding: 4px;
+}
+
+QMenu::item {
+    padding: 4px 24px 4px 8px;
+    border-radius: 4px;
+}
+
+QMenu::item:selected {
+    background-color: #414559;
+    color: #8caaee;
+}
+
+QMenu::separator {
+    height: 1px;
+    background-color: #414559;
+    margin: 4px 8px;
+}
+
+/* ---------- Прогресс и скроллбары ---------- */
+
+QProgressBar {
+    background-color: #414559;
+    border: none;
+    border-radius: 3px;
+    min-height: 4px;
+    max-height: 4px;
+    text-align: center;
+}
+
+QProgressBar::chunk {
+    background-color: #8caaee;
+    border-radius: 3px;
+}
+
+QScrollBar:vertical {
+    background: transparent;
+    width: 8px;
+    margin: 0;
+}
+
+QScrollBar::handle:vertical {
+    background-color: #626880;
+    border-radius: 3px;
+    min-height: 30px;
+    margin: 2px;
+}
+
+QScrollBar::handle:vertical:hover {
+    background-color: #737994;
+}
+
+QScrollBar:horizontal {
+    background: transparent;
+    height: 8px;
+    margin: 0;
+}
+
+QScrollBar::handle:horizontal {
+    background-color: #626880;
+    border-radius: 3px;
+    min-width: 30px;
+    margin: 2px;
+}
+
+QScrollBar::handle:horizontal:hover {
+    background-color: #737994;
+}
+
+QScrollBar::add-line,
+QScrollBar::sub-line {
+    width: 0;
+    height: 0;
+}
+
+QScrollBar::add-page,
+QScrollBar::sub-page {
+    background: none;
+}
+
+/* ---------- Таймлайн ----------
+ * Цвета, которые рисуются через QPainter, задаются Qt-свойствами виджета.
+ */
+
+TimelineWidget {
+    background-color: #292c3c;
+    border: none;
+    qproperty-gridColor: #414559;
+    qproperty-axisColor: #51576d;
+    qproperty-hourLabelColor: #838ba7;
+    qproperty-nowColor: #e78284;
+    qproperty-entryBorderColor: #292c3c;
+    qproperty-entryTextDarkColor: #232634;
+    qproperty-entryTextLightColor: #c6d0f5;
+}
